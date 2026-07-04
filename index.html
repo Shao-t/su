@@ -1065,6 +1065,27 @@ function solveLogically(grid) {
       if (pos !== -1) list.splice(pos, 1);
       if (list.length === 0) return false;
     }
+
+    // Thermo：同一支溫度計上，依嚴格遞增規則剔除不可能的候選數
+    if (STATE.mode === 'thermo') {
+      const info = CELL_TO_THERMOMETER[index];
+      if (info) {
+        const thermo = CURRENT_THERMOMETERS[info.thermoIndex];
+        for (let p = 0; p < info.pos; p++) {
+          const c = thermo[p];
+          if (grid[c] !== 0) continue;
+          candidates[c] = candidates[c].filter(v => v < num);
+          if (candidates[c].length === 0) return false;
+        }
+        for (let p = info.pos + 1; p < thermo.length; p++) {
+          const c = thermo[p];
+          if (grid[c] !== 0) continue;
+          candidates[c] = candidates[c].filter(v => v > num);
+          if (candidates[c].length === 0) return false;
+        }
+      }
+    }
+
     return true;
   }
 
