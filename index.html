@@ -140,7 +140,7 @@ h1 {
 }
 .diff-btn[data-diff="hell"]:hover { border-color: var(--error-text); color: var(--error-text); }
 
-#modeControls { grid-template-columns: repeat(2, 1fr); }
+#modeControls { grid-template-columns: repeat(3, 1fr); }
 .mode-btn {
   padding: 9px 0;
   background: var(--card);
@@ -248,6 +248,14 @@ h1 {
   inset: 0;
   pointer-events: none;
   z-index: 5;
+  border-radius: 10px;
+}
+
+#thermoOverlay {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 3;
   border-radius: 10px;
 }
 
@@ -642,6 +650,7 @@ h1 {
   <div class="controls" id="modeControls">
     <button class="mode-btn active" data-mode="classic">標準數獨</button>
     <button class="mode-btn" data-mode="jigsaw">拼圖數獨</button>
+    <button class="mode-btn" data-mode="thermo">溫度計數獨</button>
   </div>
 
   <div class="controls-row2">
@@ -661,6 +670,7 @@ h1 {
   <div class="game-area">
     <div class="board-wrapper">
       <canvas id="particleCanvas"></canvas>
+      <svg id="thermoOverlay"></svg>
       <div class="board" id="board"></div>
     </div>
 
@@ -719,8 +729,9 @@ const STATE = {
   selected:   -1,
   errors:     0,
   difficulty: 'beginner',
-  mode:       'classic', // 'classic' | 'jigsaw'
+  mode:       'classic', // 'classic' | 'jigsaw' | 'thermo'
   regionMap:  [],
+  thermometers: [], // Thermo模式專用：[[idx,idx,...], ...] 每個子陣列代表一支溫度計，index0為球形(Bulb)
   timerInterval: null,
   seconds:    0,
   finished:   false,
@@ -778,9 +789,96 @@ function isValidRegion(grid, index, num) {
 function isValid(grid, index, num) {
   const row = Math.floor(index / 9);
   const col = index % 9;
-  return isValidRow(grid, row, num) &&
-         isValidColumn(grid, col, num) &&
-         isValidRegion(grid, index, num);
+  let ok = isValidRow(grid, row, num) &&
+           isValidColumn(grid, col, num) &&
+           isValidRegion(grid, index, num);
+  if (ok && STATE.mode === 'thermo') ok = isValidThermo(grid, index, num);
+  return ok;
+}
+
+/* ===== Thermo Sudoku：溫度計限制 ===== */
+// CELL_TO_THERMOMETER：cellIndex -> { thermoIndex, pos }，初始化時建立，避免每次重新搜尋
+let CURRENT_THERMOMETERS = [];
+let CELL_TO_THERMOMETER = {};
+
+function setActiveThermometers(thermometers) {
+  CURRENT_THERMOMETERS = thermometers || [];
+  CELL_TO_THERMOMETER = {};
+  CURRENT_THERMOMETERS.forEach((thermo, tIdx) => {
+    thermo.forEach((idx, pos) => {
+      CELL_TO_THERMOMETER[idx] = { thermoIndex: tIdx, pos };
+    });
+  });
+}
+
+// 沿溫度計嚴格遞增：前面已填數字必須都 < num，後面已填數字必須都 > num；
+// 未填格不判定（允許未完成狀態）。
+function isValidThermo(grid, index, num) {
+  const info = CELL_TO_THERMOMETER[index];
+  if (!info) return true;
+  const thermo = CURRENT_THERMOMETERS[info.thermoIndex];
+  for (let p = 0; p < info.pos; p++) {
+    const v = grid[thermo[p]];
+    if (v !== 0 && v >= num) return false;
+  }
+  for (let p = info.pos + 1; p < thermo.length; p++) {
+    const v = grid[thermo[p]];
+    if (v !== 0 && v <= num) return false;
+  }
+  return true;
+}
+
+/* ===== Thermo Sudoku Generator ===== */
+// 從 startIdx 出發，沿正交相鄰方向隨機遊走，尋找一條「數字嚴格遞增」且長度為 targetLen 的路徑
+function findIncreasingPath(solution, startIdx, targetLen, used) {
+  const dirs = [[0, 1], [1, 0], [0, -1], [-1, 0]];
+  const path = [startIdx];
+  let cur = startIdx;
+  while (path.length < targetLen) {
+    const options = shuffle(dirs)
+      .map(d => {
+        const row = Math.floor(cur / 9) + d[0];
+        const col = (cur % 9) + d[1];
+        if (row < 0 || row > 8 || col < 0 || col > 8) return -1;
+        return row * 9 + col;
+      })
+      .filter(n => n !== -1 && !used.has(n) && solution[n] > solution[cur]);
+    if (options.length === 0) return null;
+    cur = options[0];
+    path.push(cur);
+  }
+  return path;
+}
+
+// 依解答隨機產生 3~5 支、每支 3~5 格、互不重疊的溫度計
+function generateThermometers(solution) {
+  const count = 3 + Math.floor(Math.random() * 3); // 3~5
+  const thermos = [];
+  const used = new Set();
+  let guard = 0;
+  while (thermos.length < count && guard < 500) {
+    guard++;
+    const len = 3 + Math.floor(Math.random() * 3); // 3~5
+    const start = Math.floor(Math.random() * 81);
+    if (used.has(start)) continue;
+    const path = findIncreasingPath(solution, start, len, used);
+    if (path) {
+      path.forEach(i => used.add(i));
+      thermos.push(path);
+    }
+  }
+  return thermos;
+}
+
+// 產生一份完整的 Thermo 關卡：先產生解答，再依解答長出溫度計，最後套用既有挖洞邏輯
+function generateThermoPuzzle(difficulty) {
+  setActiveRegionMap(CLASSIC_REGION_MAP);
+  setActiveThermometers([]);
+  const solution = generateSolution();
+  const thermometers = generateThermometers(solution);
+  setActiveThermometers(thermometers);
+  const puzzle = applyDifficulty(solution, difficulty);
+  return { puzzle, solution, thermometers };
 }
 
 function shuffle(arr) {
@@ -1102,6 +1200,38 @@ const DIFFICULTY_CONFIG = {
   hell:     { holes: 64, multiplier: 3.0,  label: '地獄' },
 };
 
+/* ===== Thermo Sudoku：預製測試關卡（尚無Thermo Generator，先手工提供一份） ===== */
+const THERMO_TEST_PUZZLE = {
+  puzzle: [
+    0,9,5,2,0,8,0,0,0,
+    8,2,0,3,0,7,6,0,0,
+    0,0,7,0,9,1,5,2,8,
+    9,5,0,0,0,0,0,3,4,
+    0,3,0,0,4,9,8,0,0,
+    0,0,0,8,1,3,7,5,0,
+    4,8,9,0,0,2,0,0,5,
+    0,7,3,0,0,0,9,4,6,
+    0,1,0,0,3,0,0,0,7,
+  ],
+  solution: [
+    1,9,5,2,6,8,4,7,3,
+    8,2,4,3,5,7,6,9,1,
+    3,6,7,4,9,1,5,2,8,
+    9,5,8,7,2,6,1,3,4,
+    7,3,1,5,4,9,8,6,2,
+    6,4,2,8,1,3,7,5,9,
+    4,8,9,6,7,2,3,1,5,
+    2,7,3,1,8,5,9,4,6,
+    5,1,6,9,3,4,2,8,7,
+  ],
+  // 每支溫度計的 index[0] 為球形(Bulb)，沿路徑數字必須嚴格遞增
+  thermometers: [
+    [38, 39, 30, 29],
+    [34, 43, 42, 41],
+    [46, 45, 36, 27],
+  ],
+};
+
 /* FIX 1: 挖洞後先驗證「純邏輯可解」，再驗證唯一解 */
 function countSolutions(grid, limit = 2) {
   let count = 0;
@@ -1274,6 +1404,31 @@ function renderBoard() {
     cell.addEventListener('click', () => onCellClick(i));
     boardEl.appendChild(cell);
   }
+
+  renderThermoOverlay();
+}
+
+/* Thermo Sudoku：畫溫度計SVG(管線+球形Bulb)，獨立疊層，不影響 .cell */
+function renderThermoOverlay() {
+  const svg = document.getElementById('thermoOverlay');
+  if (!svg) return;
+
+  if (STATE.mode !== 'thermo' || !STATE.thermometers.length) {
+    svg.innerHTML = '';
+    return;
+  }
+
+  svg.setAttribute('viewBox', '0 0 9 9');
+  svg.setAttribute('preserveAspectRatio', 'none');
+
+  let html = '';
+  STATE.thermometers.forEach(thermo => {
+    const pts = thermo.map(idx => [ (idx % 9) + 0.5, Math.floor(idx / 9) + 0.5 ]);
+    const d = pts.map((p, i) => (i === 0 ? `M ${p[0]} ${p[1]}` : `L ${p[0]} ${p[1]}`)).join(' ');
+    html += `<path d="${d}" fill="none" stroke="rgba(150,150,150,0.55)" stroke-width="0.62" stroke-linecap="round" stroke-linejoin="round" />`;
+    html += `<circle cx="${pts[0][0]}" cy="${pts[0][1]}" r="0.36" fill="rgba(150,150,150,0.55)" />`;
+  });
+  svg.innerHTML = html;
 }
 
 /* 依 regionMap 判斷四個方向是否為不同 Region，加上粗線 class（僅 Jigsaw 模式使用） */
@@ -1971,12 +2126,23 @@ function initGame() {
     STATE.solution  = generateSolution();
     STATE.regionMap = generateJigsawRegionMap(STATE.solution);
     setActiveRegionMap(STATE.regionMap);
+    STATE.thermometers = [];
+    setActiveThermometers([]);
+    STATE.puzzle = applyDifficulty(STATE.solution, STATE.difficulty);
+  } else if (STATE.mode === 'thermo') {
+    STATE.regionMap = CLASSIC_REGION_MAP;
+    const generated = generateThermoPuzzle(STATE.difficulty);
+    STATE.thermometers = generated.thermometers;
+    STATE.solution = generated.solution;
+    STATE.puzzle   = generated.puzzle;
   } else {
     STATE.regionMap = CLASSIC_REGION_MAP;
     setActiveRegionMap(STATE.regionMap);
+    STATE.thermometers = [];
+    setActiveThermometers([]);
     STATE.solution = generateSolution();
+    STATE.puzzle = applyDifficulty(STATE.solution, STATE.difficulty);
   }
-  STATE.puzzle = applyDifficulty(STATE.solution, STATE.difficulty);
   STATE.board    = [...STATE.puzzle];
   STATE.given    = STATE.puzzle.map(v => v !== 0);
 
