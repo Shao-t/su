@@ -3,6 +3,13 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
+<script async src="https://www.googletagmanager.com/gtag/js?id=G-WEYTQDBH2K"></script>
+<script>
+  window.dataLayer = window.dataLayer || [];
+  function gtag(){dataLayer.push(arguments);}
+  gtag('js', new Date());
+  gtag('config', 'G-NNK1MGS47N');
+</script>
 <title>數獨</title>
 <link href="https://fonts.googleapis.com/css2?family=Playfair+Display:wght@900&family=DM+Mono:wght@400;500&display=swap" rel="stylesheet">
 <style>
@@ -133,6 +140,26 @@ h1 {
 }
 .diff-btn[data-diff="hell"]:hover { border-color: var(--error-text); color: var(--error-text); }
 
+#modeControls { grid-template-columns: repeat(2, 1fr); }
+.mode-btn {
+  padding: 9px 0;
+  background: var(--card);
+  border: 1.5px solid var(--border);
+  border-radius: 8px;
+  color: var(--text-muted);
+  font-family: 'DM Mono', monospace;
+  font-size: 0.75rem;
+  cursor: pointer;
+  transition: all 0.18s;
+}
+.mode-btn:hover { border-color: var(--accent); color: var(--accent); }
+.mode-btn.active {
+  background: linear-gradient(135deg, rgba(201,125,59,0.15), rgba(212,165,116,0.1));
+  border-color: var(--accent);
+  color: var(--text);
+  font-weight: 500;
+}
+
 .controls-row2 {
   width: 100%;
   display: flex;
@@ -259,8 +286,13 @@ h1 {
   border-radius: 2px;
   overflow: hidden;
 }
-.cell[data-col="2"], .cell[data-col="5"] { border-right: 2px solid var(--border-block); }
-.cell[data-row="2"], .cell[data-row="5"] { border-bottom: 2px solid var(--border-block); }
+.board:not(.jigsaw-mode) .cell[data-col="2"], .board:not(.jigsaw-mode) .cell[data-col="5"] { border-right: 2px solid var(--border-block); }
+.board:not(.jigsaw-mode) .cell[data-row="2"], .board:not(.jigsaw-mode) .cell[data-row="5"] { border-bottom: 2px solid var(--border-block); }
+/* Jigsaw region 邊界（僅拼圖模式使用，細線由既有 grid gap 呈現，這裡只加粗線） */
+.cell.region-border-top    { border-top: 2px solid var(--border-block); }
+.cell.region-border-right  { border-right: 2px solid var(--border-block); }
+.cell.region-border-bottom { border-bottom: 2px solid var(--border-block); }
+.cell.region-border-left   { border-left: 2px solid var(--border-block); }
 .cell.given     { color: var(--given); cursor: default; }
 .cell.player-input { color: var(--player); }
 .cell.selected  { background: rgba(201,125,59,0.15); box-shadow: inset 0 0 0 2px var(--accent); }
@@ -607,6 +639,11 @@ h1 {
     <button class="diff-btn" data-diff="hell">地獄</button>
   </div>
 
+  <div class="controls" id="modeControls">
+    <button class="mode-btn active" data-mode="classic">標準數獨</button>
+    <button class="mode-btn" data-mode="jigsaw">拼圖數獨</button>
+  </div>
+
   <div class="controls-row2">
     <button class="new-btn" id="newGame">新遊戲</button>
     <button class="pause-btn" id="pauseBtn">⏸ 暫停</button>
@@ -682,6 +719,8 @@ const STATE = {
   selected:   -1,
   errors:     0,
   difficulty: 'beginner',
+  mode:       'classic', // 'classic' | 'jigsaw'
+  regionMap:  [],
   timerInterval: null,
   seconds:    0,
   finished:   false,
@@ -714,19 +753,34 @@ function fillGrid(grid) {
   return false;
 }
 
+function isValidRow(grid, row, num) {
+  for (let c = 0; c < 9; c++) {
+    if (grid[row * 9 + c] === num) return false;
+  }
+  return true;
+}
+
+function isValidColumn(grid, col, num) {
+  for (let r = 0; r < 9; r++) {
+    if (grid[r * 9 + col] === num) return false;
+  }
+  return true;
+}
+
+function isValidRegion(grid, index, num) {
+  const regionId = CURRENT_REGION_MAP[index];
+  for (const idx of REGION_UNITS[regionId]) {
+    if (grid[idx] === num) return false;
+  }
+  return true;
+}
+
 function isValid(grid, index, num) {
   const row = Math.floor(index / 9);
   const col = index % 9;
-  const boxRow = Math.floor(row / 3) * 3;
-  const boxCol = Math.floor(col / 3) * 3;
-  for (let i = 0; i < 9; i++) {
-    if (grid[row * 9 + i] === num) return false;
-    if (grid[i * 9 + col] === num) return false;
-    const br = boxRow + Math.floor(i / 3);
-    const bc = boxCol + (i % 3);
-    if (grid[br * 9 + bc] === num) return false;
-  }
-  return true;
+  return isValidRow(grid, row, num) &&
+         isValidColumn(grid, col, num) &&
+         isValidRegion(grid, index, num);
 }
 
 function shuffle(arr) {
@@ -748,37 +802,125 @@ function getPeers(index) {
     peers.add(i * 9 + col);
   }
 
-  const boxRow = Math.floor(row / 3) * 3;
-  const boxCol = Math.floor(col / 3) * 3;
-  for (let r = 0; r < 3; r++) {
-    for (let c = 0; c < 3; c++) {
-      peers.add((boxRow + r) * 9 + (boxCol + c));
-    }
+  const regionId = CURRENT_REGION_MAP[index];
+  for (const idx of REGION_UNITS[regionId]) {
+    peers.add(idx);
   }
 
   peers.delete(index);
   return [...peers];
 }
 
-const PEERS = Array.from({ length: 81 }, (_, i) => getPeers(i));
 const ROW_UNITS = Array.from({ length: 9 }, (_, row) =>
   Array.from({ length: 9 }, (_, col) => row * 9 + col)
 );
 const COL_UNITS = Array.from({ length: 9 }, (_, col) =>
   Array.from({ length: 9 }, (_, row) => row * 9 + col)
 );
-const BOX_UNITS = Array.from({ length: 9 }, (_, box) => {
-  const boxRow = Math.floor(box / 3) * 3;
-  const boxCol = (box % 3) * 3;
-  const unit = [];
-  for (let r = 0; r < 3; r++) {
-    for (let c = 0; c < 3; c++) {
-      unit.push((boxRow + r) * 9 + (boxCol + c));
+
+/* ===== Region（Jigsaw）資料結構 ===== */
+// 標準數獨的 3x3 Box 本質上是一種固定形狀的 Region，
+// 用同一份 regionMap 機制表示，讓 classic / jigsaw 共用同一套驗證與求解邏輯。
+function classicRegionMap() {
+  const map = new Array(81);
+  for (let i = 0; i < 81; i++) {
+    const row = Math.floor(i / 9);
+    const col = i % 9;
+    const br = Math.floor(row / 3);
+    const bc = Math.floor(col / 3);
+    map[i] = br * 3 + bc;
+  }
+  return map;
+}
+const CLASSIC_REGION_MAP = classicRegionMap();
+
+function buildRegionUnits(regionMap) {
+  const units = Array.from({ length: 9 }, () => []);
+  for (let i = 0; i < 81; i++) units[regionMap[i]].push(i);
+  return units;
+}
+
+function neighborsOf(idx) {
+  const row = Math.floor(idx / 9);
+  const col = idx % 9;
+  const result = [];
+  if (row > 0) result.push(idx - 9);
+  if (row < 8) result.push(idx + 9);
+  if (col > 0) result.push(idx - 1);
+  if (col < 8) result.push(idx + 1);
+  return result;
+}
+
+// 檢查某個 regionId 在 regionMap 中是否連通（BFS）
+function isRegionConnected(regionMap, regionId) {
+  const cells = [];
+  for (let i = 0; i < 81; i++) if (regionMap[i] === regionId) cells.push(i);
+  if (cells.length === 0) return true;
+  const visited = new Set([cells[0]]);
+  const queue = [cells[0]];
+  while (queue.length) {
+    const cur = queue.shift();
+    for (const n of neighborsOf(cur)) {
+      if (regionMap[n] === regionId && !visited.has(n)) { visited.add(n); queue.push(n); }
     }
   }
-  return unit;
-});
-const ALL_UNITS = [...ROW_UNITS, ...COL_UNITS, ...BOX_UNITS];
+  return visited.size === cells.length;
+}
+
+// 由已知合法解答(solution)出發，對標準3x3 box做「邊界互換」隨機擾動，
+// 產生形狀不規則但保證與該 solution 相容（每個Region仍為1~9各一次）、
+// 保持連通、每區固定9格的 Jigsaw regionMap。
+// 每次互換：把邊界格 idx 換給鄰近的 Region B，同時從 Region B 邊界挑一格換回
+// Region A，僅在雙方仍連通且數字不重複時才接受，因此每一步都維持合法不變量。
+function generateJigsawRegionMap(solution, rounds = 260) {
+  const map = [...CLASSIC_REGION_MAP];
+  for (let iter = 0; iter < rounds; iter++) {
+    const idx = Math.floor(Math.random() * 81);
+    const rA = map[idx];
+    const diffNeighbors = neighborsOf(idx).filter(n => map[n] !== rA);
+    if (diffNeighbors.length === 0) continue;
+    const rB = map[diffNeighbors[Math.floor(Math.random() * diffNeighbors.length)]];
+
+    const candidatesFromB = [];
+    for (let i = 0; i < 81; i++) {
+      if (map[i] !== rB) continue;
+      if (neighborsOf(i).some(n => map[n] === rA)) candidatesFromB.push(i);
+    }
+
+    for (const y of shuffle(candidatesFromB)) {
+      if (y === idx) continue;
+      map[idx] = rB;
+      map[y] = rA;
+
+      const digitsA = new Set(), digitsB = new Set();
+      let dupA = false, dupB = false;
+      for (let i = 0; i < 81; i++) {
+        if (map[i] === rA) { if (digitsA.has(solution[i])) dupA = true; digitsA.add(solution[i]); }
+        if (map[i] === rB) { if (digitsB.has(solution[i])) dupB = true; digitsB.add(solution[i]); }
+      }
+      if (!dupA && !dupB && isRegionConnected(map, rA) && isRegionConnected(map, rB)) {
+        break; // 此次互換成功，維持新狀態
+      } else {
+        map[idx] = rA;
+        map[y] = rB; // 還原
+      }
+    }
+  }
+  return map;
+}
+
+// 目前生效中的 regionMap（預設標準 3x3 box），切換模式時由 setActiveRegionMap() 更新
+let CURRENT_REGION_MAP = CLASSIC_REGION_MAP;
+let REGION_UNITS = buildRegionUnits(CURRENT_REGION_MAP);
+let PEERS = Array.from({ length: 81 }, (_, i) => getPeers(i));
+let ALL_UNITS = [...ROW_UNITS, ...COL_UNITS, ...REGION_UNITS];
+
+function setActiveRegionMap(regionMap) {
+  CURRENT_REGION_MAP = regionMap;
+  REGION_UNITS = buildRegionUnits(regionMap);
+  PEERS = Array.from({ length: 81 }, (_, i) => getPeers(i));
+  ALL_UNITS = [...ROW_UNITS, ...COL_UNITS, ...REGION_UNITS];
+}
 
 function getCandidates(grid, index) {
   if (grid[index] !== 0) return [];
@@ -870,10 +1012,10 @@ function solveLogically(grid) {
     }
     if (progress) continue;
 
-    // 3) Locked candidates / pointing pairs
-    for (const box of BOX_UNITS) {
+    // 3) Locked candidates / pointing pairs（以 Region 取代 3x3 Box）
+    for (const region of REGION_UNITS) {
       for (let n = 1; n <= 9; n++) {
-        const cells = box.filter(idx => grid[idx] === 0 && candidates[idx].includes(n));
+        const cells = region.filter(idx => grid[idx] === 0 && candidates[idx].includes(n));
         if (cells.length <= 1) continue;
 
         const firstRow = Math.floor(cells[0] / 9);
@@ -883,7 +1025,7 @@ function solveLogically(grid) {
 
         if (sameRow) {
           for (const idx of ROW_UNITS[firstRow]) {
-            if (box.includes(idx) || grid[idx] !== 0) continue;
+            if (region.includes(idx) || grid[idx] !== 0) continue;
             const list = candidates[idx];
             const pos = list.indexOf(n);
             if (pos !== -1) {
@@ -896,7 +1038,7 @@ function solveLogically(grid) {
 
         if (sameCol) {
           for (const idx of COL_UNITS[firstCol]) {
-            if (box.includes(idx) || grid[idx] !== 0) continue;
+            if (region.includes(idx) || grid[idx] !== 0) continue;
             const list = candidates[idx];
             const pos = list.indexOf(n);
             if (pos !== -1) {
@@ -1101,6 +1243,7 @@ function formatTime(seconds) {
 function renderBoard() {
   const boardEl = document.getElementById('board');
   boardEl.innerHTML = '';
+  boardEl.classList.toggle('jigsaw-mode', STATE.mode === 'jigsaw');
 
   /* FIX 2: 在下一個 rAF 後才讀 offsetWidth，避免 0 的問題 */
   requestAnimationFrame(() => {
@@ -1124,9 +1267,30 @@ function renderBoard() {
       cell.textContent = STATE.board[i];
     }
 
+    if (STATE.mode === 'jigsaw') {
+      applyRegionBorders(cell, i);
+    }
+
     cell.addEventListener('click', () => onCellClick(i));
     boardEl.appendChild(cell);
   }
+}
+
+/* 依 regionMap 判斷四個方向是否為不同 Region，加上粗線 class（僅 Jigsaw 模式使用） */
+function applyRegionBorders(cell, index) {
+  const row = Math.floor(index / 9);
+  const col = index % 9;
+  const regionId = STATE.regionMap[index];
+
+  const up    = row > 0 ? index - 9 : -1;
+  const down  = row < 8 ? index + 9 : -1;
+  const left  = col > 0 ? index - 1 : -1;
+  const right = col < 8 ? index + 1 : -1;
+
+  if (up    === -1 || STATE.regionMap[up]    !== regionId) cell.classList.add('region-border-top');
+  if (down  === -1 || STATE.regionMap[down]  !== regionId) cell.classList.add('region-border-bottom');
+  if (left  === -1 || STATE.regionMap[left]  !== regionId) cell.classList.add('region-border-left');
+  if (right === -1 || STATE.regionMap[right] !== regionId) cell.classList.add('region-border-right');
 }
 
 function renderNumpad() {
@@ -1172,19 +1336,16 @@ function updateCellDisplay(index) {
 function highlightRelated(index) {
   document.querySelectorAll('.cell').forEach(c => c.classList.remove('selected','highlight'));
   if (index === -1) return;
-  const row    = Math.floor(index / 9);
-  const col    = index % 9;
-  const boxRow = Math.floor(row / 3) * 3;
-  const boxCol = Math.floor(col / 3) * 3;
+  const row      = Math.floor(index / 9);
+  const col      = index % 9;
+  const regionId = STATE.regionMap[index];
 
   document.querySelectorAll('.cell').forEach(c => {
     const idx = parseInt(c.dataset.index);
     const r   = Math.floor(idx / 9);
     const cl  = idx % 9;
-    const br  = Math.floor(r / 3) * 3;
-    const bc  = Math.floor(cl / 3) * 3;
     if (idx === index)                                   c.classList.add('selected');
-    else if (r === row || cl === col || (br === boxRow && bc === boxCol))
+    else if (r === row || cl === col || STATE.regionMap[idx] === regionId)
                                                          c.classList.add('highlight');
   });
 }
@@ -1805,8 +1966,17 @@ function initGame() {
   STATE.combo    = 0;
   STATE._recordToken = Date.now() + Math.random(); // FIX 3: 每局唯一 token
 
-  STATE.solution = generateSolution();
-  STATE.puzzle   = applyDifficulty(STATE.solution, STATE.difficulty);
+  if (STATE.mode === 'jigsaw') {
+    setActiveRegionMap(CLASSIC_REGION_MAP);
+    STATE.solution  = generateSolution();
+    STATE.regionMap = generateJigsawRegionMap(STATE.solution);
+    setActiveRegionMap(STATE.regionMap);
+  } else {
+    STATE.regionMap = CLASSIC_REGION_MAP;
+    setActiveRegionMap(STATE.regionMap);
+    STATE.solution = generateSolution();
+  }
+  STATE.puzzle = applyDifficulty(STATE.solution, STATE.difficulty);
   STATE.board    = [...STATE.puzzle];
   STATE.given    = STATE.puzzle.map(v => v !== 0);
 
@@ -1833,6 +2003,15 @@ document.querySelectorAll('.diff-btn').forEach(btn => {
     document.querySelectorAll('.diff-btn').forEach(b => b.classList.remove('active'));
     btn.classList.add('active');
     STATE.difficulty = btn.dataset.diff;
+    initGame();
+  });
+});
+
+document.querySelectorAll('.mode-btn').forEach(btn => {
+  btn.addEventListener('click', () => {
+    document.querySelectorAll('.mode-btn').forEach(b => b.classList.remove('active'));
+    btn.classList.add('active');
+    STATE.mode = btn.dataset.mode;
     initGame();
   });
 });
