@@ -190,6 +190,8 @@ html[data-theme="brutalist"] {
 [data-theme="brutalist"] .lb-table td { border-bottom: 1px solid var(--brut-ink); }
 [data-theme="brutalist"] .lb-table th { border-bottom: 2px solid var(--brut-ink); color: var(--brut-ink); }
 [data-theme="brutalist"] .diff-tag { border-radius: 0; border: 1.5px solid var(--brut-ink); }
+[data-theme="brutalist"] .lb-tab { border-radius: 0; border: 2px solid var(--brut-ink); color: var(--brut-ink); }
+[data-theme="brutalist"] .lb-tab.active { background: var(--brut-ink); color: #fff; }
 [data-theme="brutalist"] .clear-btn {
   background: var(--brut-paper); border: 2px solid var(--brut-ink); border-radius: 0;
   box-shadow: var(--brut-shadow-sm); color: var(--brut-ink); font-weight: 700; transition: transform .08s, box-shadow .08s;
@@ -405,6 +407,19 @@ h1 {
   -webkit-text-fill-color: transparent;
   background-clip: text;
 }
+
+.timer-wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  line-height: 1.2;
+}
+.time-bonus {
+  font-size: 0.72rem;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+.time-bonus.max { color: var(--accent3, #f472b6); font-weight: 600; }
 
 .timer {
   font-size: 1.5rem;
@@ -790,6 +805,49 @@ h1 {
   line-height: 1.45;
   color: var(--text-muted);
 }
+.lb-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+.lb-tab {
+  padding: 5px 10px;
+  background: transparent;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  color: var(--text-muted);
+  font-family: 'DM Mono', monospace;
+  font-size: 0.72rem;
+  cursor: pointer;
+  transition: all 0.15s;
+  white-space: nowrap;
+}
+.lb-tab:hover { border-color: var(--accent); color: var(--text); }
+.lb-tab.active {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+  font-weight: 500;
+}
+.lb-tab-meta {
+  font-size: 0.75rem;
+  color: var(--text-muted);
+  margin-bottom: 10px;
+  min-height: 1.2em;
+}
+.record-msg {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  align-items: center;
+  margin-bottom: 8px;
+}
+.record-msg:empty { display: none; }
+.record-line { font-size: 0.82rem; line-height: 1.4; text-align: center; color: var(--text-muted); }
+.record-line.good { color: var(--accent); font-weight: 500; }
+.record-line.warn { color: var(--error-text, #b83c3c); }
 .lb-table-wrap { overflow-x: auto; }
 .lb-table {
   width: 100%;
@@ -948,7 +1006,10 @@ h1 {
 <div class="container">
   <header>
     <h1>數獨</h1>
-    <span class="timer" id="timer">00:00</span>
+    <div class="timer-wrap">
+      <span class="timer" id="timer">00:00</span>
+      <span class="time-bonus" id="timeBonus"></span>
+    </div>
   </header>
 
   <div class="controls">
@@ -978,6 +1039,7 @@ h1 {
   </div>
 
   <div class="status-msg" id="statusMsg"></div>
+  <div class="record-msg" id="recordMsg"></div>
 
   <!-- Board + Numpad side by side -->
   <div class="game-area">
@@ -994,8 +1056,8 @@ h1 {
 
   <!-- Monthly leaderboard -->
   <div class="leaderboard">
-    <h2>月積分榜 <span class="lb-sub">最佳 20 局總和</span></h2>
-    <p class="lb-note">本月只計算最佳 20 局的總分；新月份會自動重置。歷史最高月會永久保留，作為你的成就紀錄。</p>
+    <h2>月積分榜 <span class="lb-sub">各難度最佳 5 局總和</span></h2>
+    <p class="lb-note">每個難度各自保留最佳 5 局，月積分為各難度前 5 局的總和；新月份會自動重置。歷史最高月與各難度個人最佳會永久保留。計分制度更新後，舊版紀錄不併入新榜。</p>
     <div class="lb-summary">
       <div class="lb-card current">
         <div class="lb-card-title">本月積分</div>
@@ -1008,6 +1070,8 @@ h1 {
         <div class="lb-card-meta" id="historyMeta">完成一個高分月份後，這裡會永久保留。</div>
       </div>
     </div>
+    <div class="lb-tabs" id="lbTabs"></div>
+    <div class="lb-tab-meta" id="lbTabMeta"></div>
     <div class="lb-table-wrap">
       <table class="lb-table">
         <thead>
@@ -1052,6 +1116,10 @@ const STATE = {
   score:      0,
   combo:      0,
   basePerCell: 100,
+  holes:      0,            // 本局實際空格數（時間基準用，Thermo 也準確）
+  errCells:   new Set(),    // 本局出過錯的格子（之後填對只給半價、無連擊加成）
+  elapsedMs:  0,            // 已累計的遊玩毫秒（不含暫停）
+  tickStart:  0,            // 本段計時起點（時間戳）
   _recordToken: 0, // FIX: unique token per game session to fix new-entry detection
 };
 
@@ -1526,12 +1594,14 @@ function solveLogically(grid) {
 
 /* ===== BLOCK 3: 難度控制 ===== */
 const DIFFICULTY_CONFIG = {
-  beginner: { holes: 25, multiplier: 0.8,  label: '入門' },
-  easy:     { holes: 36, multiplier: 1.0,  label: '簡單' },
-  medium:   { holes: 46, multiplier: 1.5,  label: '中等' },
-  hard:     { holes: 52, multiplier: 2.0,  label: '困難' },
-  expert:   { holes: 58, multiplier: 2.5,  label: '專家' },
-  hell:     { holes: 64, multiplier: 3.0,  label: '地獄' },
+  // multiplier：每格基礎分倍率（洞數本身已讓總分隨難度成長，所以倍率刻意放小，避免重複放大）
+  // secPerHole：滿額時間加成（×2.0）的「每洞秒數」；超過 3 倍時間則無加成（×1.0），中間線性遞減
+  beginner: { holes: 25, multiplier: 1.0,  secPerHole: 4, label: '入門' },
+  easy:     { holes: 36, multiplier: 1.1,  secPerHole: 5, label: '簡單' },
+  medium:   { holes: 46, multiplier: 1.2,  secPerHole: 6, label: '中等' },
+  hard:     { holes: 52, multiplier: 1.35, secPerHole: 7, label: '困難' },
+  expert:   { holes: 58, multiplier: 1.5,  secPerHole: 8, label: '專家' },
+  hell:     { holes: 64, multiplier: 1.7,  secPerHole: 9, label: '地獄' },
 };
 
 /* ===== Thermo Sudoku：預製測試關卡（尚無Thermo Generator，先手工提供一份） ===== */
@@ -1637,6 +1707,7 @@ function applyDifficulty(solution, difficulty) {
 function startTimer() {
   stopTimer();
   STATE.seconds = 0;
+  STATE.elapsedMs = 0;
   STATE.paused = false;
   updateTimerDisplay();
   resumeTimer();
@@ -1649,8 +1720,16 @@ function stopTimer() {
   }
 }
 
+// 以時間戳計算經過秒數：不受背景分頁 / 手機切 App 時 setInterval 被節流的影響
+function syncSeconds() {
+  const running = STATE.timerInterval && !STATE.paused ? (Date.now() - STATE.tickStart) : 0;
+  STATE.seconds = Math.floor((STATE.elapsedMs + running) / 1000);
+}
+
 function pauseTimer() {
   if (STATE.paused || STATE.finished) return;
+  syncSeconds();
+  STATE.elapsedMs += Date.now() - STATE.tickStart;
   STATE.paused = true;
   stopTimer();
   updatePauseUI();
@@ -1659,10 +1738,11 @@ function pauseTimer() {
 function resumeTimer() {
   if (!STATE.paused && STATE.timerInterval) return;
   STATE.paused = false;
+  STATE.tickStart = Date.now();
   STATE.timerInterval = setInterval(() => {
-    STATE.seconds++;
+    syncSeconds();
     updateTimerDisplay();
-  }, 1000);
+  }, 500);
   updatePauseUI();
 }
 
@@ -1694,6 +1774,7 @@ function updateTimerDisplay() {
   const m = String(Math.floor(STATE.seconds / 60)).padStart(2, '0');
   const s = String(STATE.seconds % 60).padStart(2, '0');
   document.getElementById('timer').textContent = `${m}:${s}`;
+  updateTimeBonusDisplay();
 }
 
 function formatTime(seconds) {
@@ -1859,6 +1940,9 @@ function onNumInput(num) {
   const idx = STATE.selected;
   if (idx === -1 || STATE.given[idx]) return;
 
+  // 已填對的格子鎖定：不能清除、不能重填（防止「清除→重填」重複刷分）
+  if (STATE.board[idx] === STATE.solution[idx]) return;
+
   if (num === 0) {
     STATE.board[idx] = 0;
     updateCellDisplay(idx);
@@ -1867,13 +1951,14 @@ function onNumInput(num) {
     return;
   }
 
+  // 與目前相同的數字不重複處理（防止同一個錯誤數字連按重複扣分）
+  if (STATE.board[idx] === num) return;
+
   STATE.board[idx] = num;
   updateCellDisplay(idx);
   const correct = checkError(idx);
-  if (correct) {
-    handleCorrectInput(idx);
-    updateNumpadRemain();
-  }
+  if (correct) handleCorrectInput(idx);
+  updateNumpadRemain();
   checkWin();
 }
 
@@ -1897,14 +1982,16 @@ function checkError(index) {
   if (!cell) return false;
 
   if (STATE.board[index] !== STATE.solution[index]) {
+    const penalty = errorPenalty();   // 必須在 errors++ 之前計算（第 1 次錯最輕）
     STATE.errors++;
+    STATE.errCells.add(index);
     STATE.combo = 0;
     cell.classList.add('error');
     updateErrorDisplay();
     updateComboDisplay();
-    STATE.score = Math.max(0, STATE.score - 50);
+    STATE.score -= penalty;           // 允許暫時為負，最終結算才保底為 0
     updateScoreDisplay();
-    showScorePopup(index, '-50', 'bad');
+    showScorePopup(index, `-${penalty}`, 'bad');
     return false;
   } else {
     cell.classList.remove('error');
@@ -1927,14 +2014,15 @@ function handleCorrectInput(index) {
   STATE.combo++;
   updateComboDisplay();
 
-  const mult       = DIFFICULTY_CONFIG[STATE.difficulty]?.multiplier || 1;
-  const comboBonus = STATE.combo >= 5 ? 50 : 0;
-  const gained     = Math.floor((STATE.basePerCell + comboBonus) * mult);
-  STATE.score     += gained;
+  const unit    = cellUnit();
+  const tainted = STATE.errCells.has(index);        // 這格曾猜錯 → 半價、無連擊加成
+  const rate    = tainted ? 0.5 : 1 + comboRate();
+  const gained  = Math.round(unit * rate);
+  STATE.score  += gained;
   updateScoreDisplay();
 
   const cell = document.querySelector(`.cell[data-index="${index}"]`);
-  if (STATE.combo >= 5 && cell) {
+  if (!tainted && STATE.combo >= COMBO_STEP && cell) {
     cell.classList.remove('combo-glow');
     void cell.offsetWidth;
     cell.classList.add('combo-glow');
@@ -1948,8 +2036,8 @@ function handleCorrectInput(index) {
 
 function updateComboDisplay() {
   const el = document.getElementById('comboDisplay');
-  if (STATE.combo >= 3) {
-    el.textContent = `COMBO × ${STATE.combo} 🔥`;
+  if (STATE.combo >= COMBO_STEP) {
+    el.textContent = `COMBO × ${STATE.combo} 🔥 +${Math.round(comboRate() * 100)}%`;
     el.classList.add('show');
   } else {
     el.textContent = '';
@@ -1959,6 +2047,53 @@ function updateComboDisplay() {
 
 
 /* ===== BLOCK 8: 計分系統 ===== */
+/*
+  計分規則（v2）
+  - 每格基礎分 unit = 100 × 難度倍率
+  - 連擊：每 5 連擊 +10%，上限 +50%（連擊 5/10/15/20/25）
+  - 錯誤：扣 unit × (0.5, 0.75, 1.0, 1.25 …，上限 2.0)，逐次加重；連擊歸零
+  - 曾出錯的格子之後填對只得 50%、無連擊加成 → 「亂猜再改」不划算
+  - 通關：總分 × (時間加成 + 完美 0.1)，時間加成 2.0→1.0 依「洞數 × 難度秒數」平滑遞減
+  - 最終分數保底 0
+*/
+const COMBO_STEP     = 5;
+const COMBO_RATE     = 0.1;
+const COMBO_MAX_RATE = 0.5;
+const PERFECT_BONUS  = 0.1;
+
+function cellUnit() {
+  const mult = DIFFICULTY_CONFIG[STATE.difficulty]?.multiplier || 1;
+  return Math.round(STATE.basePerCell * mult);
+}
+
+function comboRate() {
+  return Math.min(COMBO_MAX_RATE, Math.floor(STATE.combo / COMBO_STEP) * COMBO_RATE);
+}
+
+// 依「目前已出錯次數」決定這次錯誤的扣分（呼叫時尚未 errors++）
+function errorPenalty() {
+  return Math.round(cellUnit() * Math.min(2.0, 0.5 + 0.25 * STATE.errors));
+}
+
+// 時間加成：<= fast → 2.0；>= slow(=fast×3) → 1.0；中間線性遞減（無懸崖）
+function calcTimeMult(seconds, difficulty, holes) {
+  const sph  = DIFFICULTY_CONFIG[difficulty]?.secPerHole || 5;
+  const fast = Math.max(1, holes) * sph;
+  const slow = fast * 3;
+  if (seconds <= fast) return 2.0;
+  if (seconds >= slow) return 1.0;
+  return Math.round((1 + (slow - seconds) / (slow - fast)) * 100) / 100;
+}
+
+function updateTimeBonusDisplay() {
+  const el = document.getElementById('timeBonus');
+  if (!el) return;
+  if (!STATE.holes || STATE.finished) { el.textContent = ''; return; }
+  const m = calcTimeMult(STATE.seconds, STATE.difficulty, STATE.holes);
+  el.textContent = `時間加成 ×${m.toFixed(2)}`;
+  el.classList.toggle('max', m >= 2);
+}
+
 function updateScoreDisplay() {
   document.getElementById('scoreDisplay').textContent = `分數：${STATE.score}`;
 }
@@ -2154,23 +2289,22 @@ function checkWin() {
   const allCorrect = STATE.board.every((v, i) => v === STATE.solution[i]);
   if (!allCorrect) return;
 
+  syncSeconds();            // 以時間戳取得精確最終秒數
   STATE.finished = true;
   stopTimer();
+  updateTimeBonusDisplay();
 
-  let timeBonus = 1.0;
-  if      (STATE.seconds <= 180) timeBonus = 2.0;
-  else if (STATE.seconds <= 300) timeBonus = 1.5;
-
-  const perfectBonus = STATE.errors === 0 ? 500 : 0;
-  STATE.score = Math.floor(STATE.score * timeBonus) + perfectBonus;
-  STATE.score = Math.max(0, STATE.score);
+  const timeMult   = calcTimeMult(STATE.seconds, STATE.difficulty, STATE.holes);
+  const isPerfect  = STATE.errors === 0;
+  const totalMult  = timeMult + (isPerfect ? PERFECT_BONUS : 0);
+  STATE.score = Math.max(0, Math.round(STATE.score * totalMult));
   updateScoreDisplay();
 
   const m = String(Math.floor(STATE.seconds / 60)).padStart(2, '0');
   const s = String(STATE.seconds % 60).padStart(2, '0');
   const perfect = STATE.errors === 0 ? ' ✨完美！' : '';
   const msg = document.getElementById('statusMsg');
-  msg.textContent = `🎉 完成！用時 ${m}:${s}${perfect}  最終得分：${STATE.score}`;
+  msg.textContent = `🎉 完成！用時 ${m}:${s}${perfect}  時間加成 ×${timeMult.toFixed(2)}${isPerfect ? ' +完美 0.1' : ''}  最終得分：${STATE.score}`;
   msg.classList.add('win');
 
   setTimeout(() => winFlashSequence(), 100);
@@ -2180,9 +2314,26 @@ function checkWin() {
 }
 
 
-/* ===== BLOCK 12: 排行榜 ===== */
-const MONTHLY_KEY = 'sudoku_monthly_v1';
-const LEGACY_LB_KEY = 'sudoku_leaderboard_v1';
+/* ===== BLOCK 12: 排行榜（v2：各難度分榜）===== */
+/*
+  v2 規則
+  - 每個難度各自保留最佳 PER_DIFF_LIMIT(5) 局；月積分 = 各難度前 5 局總和
+    → 低難度玩家不會再被高難度高分擠出榜單
+  - 每局結算後顯示：本月名次 / 未進榜差距 / 個人最佳 / 月積分變化
+  - 歷史最高月：重算時把「已存的快照」也列入比較，清除本月紀錄也不會遺失
+  - 計分制度已改版：舊版 (v1) 紀錄分數尺度不同，不併入新榜；舊資料留在瀏覽器中、不刪除
+*/
+const MONTHLY_KEY    = 'sudoku_monthly_v2';
+const PER_DIFF_LIMIT = 5;
+const DIFF_KEYS      = Object.keys(DIFFICULTY_CONFIG);
+let lbTab       = null;   // null = 跟隨目前遊戲難度；'all' = 全部；或難度 key
+let memoryState = null;   // 瀏覽器儲存空間不可用時的暫存（僅本次瀏覽有效）
+
+function escapeHtml(str) {
+  return String(str ?? '').replace(/[&<>"']/g, c => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+  }[c]));
+}
 
 function getMonthKey(date = new Date()) {
   const year = date.getFullYear();
@@ -2210,11 +2361,11 @@ function formatDateTime(date = new Date()) {
 function normalizeEntry(entry, fallbackToken = '') {
   const source = entry || {};
   return {
-    difficulty: source.difficulty || 'beginner',
+    difficulty: DIFFICULTY_CONFIG[source.difficulty] ? source.difficulty : 'beginner',
     score: Number(source.score) || 0,
     seconds: Number(source.seconds) || 0,
     errors: Number(source.errors) || 0,
-    date: source.date || '',
+    date: String(source.date || ''),
     token: source.token || fallbackToken || `${Date.now()}-${Math.random()}`,
   };
 }
@@ -2226,6 +2377,20 @@ function sortEntries(entries) {
     (Number(a.errors) || 0) - (Number(b.errors) || 0) ||
     String(a.date || '').localeCompare(String(b.date || ''))
   );
+}
+
+// 每個難度只保留最佳 PER_DIFF_LIMIT 局，再整體排序
+function capEntries(entries) {
+  const byDiff = {};
+  for (const entry of entries) {
+    if (!byDiff[entry.difficulty]) byDiff[entry.difficulty] = [];
+    byDiff[entry.difficulty].push(entry);
+  }
+  const kept = [];
+  for (const list of Object.values(byDiff)) {
+    kept.push(...sortEntries(list).slice(0, PER_DIFF_LIMIT));
+  }
+  return sortEntries(kept);
 }
 
 function createSeason(monthKey = getMonthKey()) {
@@ -2241,9 +2406,9 @@ function createSeason(monthKey = getMonthKey()) {
 function normalizeSeason(season, monthKey) {
   const source = season || {};
   const resolvedMonthKey = monthKey || source.month || getMonthKey();
-  const entries = sortEntries((source.entries || []).map((entry, index) =>
+  const entries = capEntries((source.entries || []).map((entry, index) =>
     normalizeEntry(entry, `legacy-${resolvedMonthKey}-${index}`)
-  )).slice(0, 20);
+  ));
   const totalScore = entries.reduce((sum, entry) => sum + (Number(entry.score) || 0), 0);
   return {
     month: resolvedMonthKey,
@@ -2266,83 +2431,86 @@ function snapshotSeason(season) {
   };
 }
 
+// 各難度「歷來最佳」（跨月份）：{ [difficulty]: { score, seconds } }
+function normalizeBests(raw) {
+  const bests = {};
+  for (const key of DIFF_KEYS) {
+    const b = raw && raw[key];
+    if (!b) continue;
+    const score = Number(b.score) || 0;
+    const seconds = Number(b.seconds) || 0;
+    if (score > 0 || seconds > 0) bests[key] = { score, seconds };
+  }
+  return bests;
+}
+
 function createMonthlyState() {
   return {
-    version: 1,
+    version: 2,
     activeMonth: getMonthKey(),
     seasons: {},
     historyBestMonth: null,
+    bests: {},
   };
 }
 
+function readStorage() {
+  try { return localStorage.getItem(MONTHLY_KEY); } catch { return null; }
+}
+
 function loadMonthlyState() {
-  let state;
-  try {
-    state = JSON.parse(localStorage.getItem(MONTHLY_KEY));
-  } catch {
-    state = null;
-  }
+  let state = null;
+  try { state = JSON.parse(readStorage()); } catch { state = null; }
 
-  if (!state || typeof state !== 'object') {
-    state = createMonthlyState();
+  // 儲存空間讀不到時，退回本次瀏覽的暫存
+  if ((!state || typeof state !== 'object') && memoryState) {
+    try { state = JSON.parse(memoryState); } catch { state = null; }
   }
+  if (!state || typeof state !== 'object') state = createMonthlyState();
 
-  if (!state.version) state.version = 1;
+  state.version = 2;
   if (!state.seasons || typeof state.seasons !== 'object') state.seasons = {};
 
   const currentMonth = getMonthKey();
   for (const [monthKey, season] of Object.entries(state.seasons)) {
     state.seasons[monthKey] = normalizeSeason(season, monthKey);
   }
-
   if (!state.seasons[currentMonth]) {
     state.seasons[currentMonth] = createSeason(currentMonth);
   }
-
   state.activeMonth = currentMonth;
+  state.bests = normalizeBests(state.bests);
 
-  if (!state.historyBestMonth) {
-    state.historyBestMonth = null;
-  } else if (state.historyBestMonth.month) {
-    state.historyBestMonth = snapshotSeason(state.historyBestMonth);
-  } else {
-    state.historyBestMonth = null;
-  }
-
-  if (!localStorage.getItem(MONTHLY_KEY)) {
-    const legacy = loadLegacyRecords();
-    if (legacy.length > 0) {
-      state.seasons[currentMonth] = normalizeSeason({
-        month: currentMonth,
-        entries: legacy.map(normalizeEntry),
-      }, currentMonth);
-      state.historyBestMonth = snapshotSeason(state.seasons[currentMonth]);
-      saveMonthlyState(state);
-      return state;
-    }
-  }
-
+  state.historyBestMonth = (state.historyBestMonth && state.historyBestMonth.month)
+    ? snapshotSeason(state.historyBestMonth)
+    : null;
   state.historyBestMonth = recomputeHistoryBest(state);
+
   saveMonthlyState(state);
   return state;
 }
 
+// 回傳是否成功寫入瀏覽器儲存空間（無痕模式 / 空間滿 / 部分內建瀏覽器可能失敗）
 function saveMonthlyState(state) {
-  localStorage.setItem(MONTHLY_KEY, JSON.stringify(state));
-}
-
-function loadLegacyRecords() {
+  const json = JSON.stringify(state);
+  memoryState = json;
   try {
-    return JSON.parse(localStorage.getItem(LEGACY_LB_KEY)) || [];
+    localStorage.setItem(MONTHLY_KEY, json);
+    return true;
   } catch {
-    return [];
+    return false;
   }
 }
 
+// 歷史最高月：以「已存的快照」為起點，再與所有現存月份比較。
+// 這樣即使最高月份就是本月、之後被清除，快照仍會保留。
 function recomputeHistoryBest(state) {
-  let best = null;
+  let best = (state.historyBestMonth && state.historyBestMonth.month)
+    ? snapshotSeason(state.historyBestMonth)
+    : null;
   for (const season of Object.values(state.seasons || {})) {
     const snapshot = snapshotSeason(season);
+    if (snapshot.entries.length === 0) continue;
     if (
       !best ||
       snapshot.totalScore > best.totalScore ||
@@ -2354,12 +2522,19 @@ function recomputeHistoryBest(state) {
   return best;
 }
 
+function getActiveTab() {
+  return lbTab || STATE.difficulty;
+}
+
 function renderLeaderboard(newEntryToken = null) {
   const state = loadMonthlyState();
   const currentMonth = getMonthKey();
   const season = normalizeSeason(state.seasons[currentMonth] || createSeason(currentMonth), currentMonth);
   const history = state.historyBestMonth ? snapshotSeason(state.historyBestMonth) : null;
-  const tbody = document.getElementById('lbBody');
+  const cfg = DIFFICULTY_CONFIG;
+  const maxSlots = DIFF_KEYS.length * PER_DIFF_LIMIT;
+  const active = getActiveTab();
+
   const monthlyScore = document.getElementById('monthlyScore');
   const monthlyMeta = document.getElementById('monthlyMeta');
   const historyMonth = document.getElementById('historyMonth');
@@ -2368,10 +2543,9 @@ function renderLeaderboard(newEntryToken = null) {
   if (monthlyScore) monthlyScore.textContent = season.totalScore.toLocaleString();
   if (monthlyMeta) {
     monthlyMeta.textContent = season.entries.length > 0
-      ? `本月最佳 ${season.entries.length}/20 局已納入計分。`
+      ? `已納入 ${season.entries.length}/${maxSlots} 局（各難度最佳 ${PER_DIFF_LIMIT} 局）。`
       : '目前尚未有入榜紀錄。';
   }
-
   if (historyMonth) {
     historyMonth.textContent = history ? history.label : '尚無紀錄';
   }
@@ -2384,28 +2558,111 @@ function renderLeaderboard(newEntryToken = null) {
     }
   }
 
+  // 難度分頁
+  const counts = {};
+  season.entries.forEach(e => { counts[e.difficulty] = (counts[e.difficulty] || 0) + 1; });
+  const tabsEl = document.getElementById('lbTabs');
+  if (tabsEl) {
+    tabsEl.innerHTML = ['all', ...DIFF_KEYS].map(key => {
+      const label = key === 'all'
+        ? `全部 ${season.entries.length}`
+        : `${cfg[key].label} ${counts[key] || 0}/${PER_DIFF_LIMIT}`;
+      return `<button type="button" class="lb-tab${key === active ? ' active' : ''}" data-tab="${key}">${label}</button>`;
+    }).join('');
+  }
+
+  // 目前分頁的資料與摘要
+  const list = active === 'all'
+    ? season.entries
+    : season.entries.filter(e => e.difficulty === active);
+
+  const metaEl = document.getElementById('lbTabMeta');
+  if (metaEl) {
+    if (active === 'all') {
+      metaEl.textContent = `全部難度：本月已納入 ${season.entries.length}/${maxSlots} 局，月積分 ${season.totalScore.toLocaleString()}`;
+    } else {
+      const sub = list.reduce((sum, e) => sum + e.score, 0);
+      const b = state.bests[active];
+      let text = `${cfg[active].label}：本月 ${list.length}/${PER_DIFF_LIMIT} 局，小計 ${sub.toLocaleString()}`;
+      if (b) {
+        text += `　歷來最佳 ${b.score.toLocaleString()}`;
+        if (b.seconds > 0) text += `　最快 ${formatTime(b.seconds)}`;
+      }
+      metaEl.textContent = text;
+    }
+  }
+
+  const tbody = document.getElementById('lbBody');
   tbody.innerHTML = '';
 
-  if (season.entries.length === 0) {
-    tbody.innerHTML = `<tr><td colspan="6" class="lb-empty">本月尚無紀錄，完成一局開始累積月積分！</td></tr>`;
+  if (list.length === 0) {
+    const emptyText = active === 'all'
+      ? '本月尚無紀錄，完成一局開始累積月積分！'
+      : `本月「${escapeHtml(cfg[active].label)}」尚無紀錄，完成一局即可進榜！`;
+    tbody.innerHTML = `<tr><td colspan="6" class="lb-empty">${emptyText}</td></tr>`;
     return;
   }
 
-  const cfg = DIFFICULTY_CONFIG;
-  season.entries.forEach((entry, index) => {
+  list.forEach((entry, index) => {
     const tr = document.createElement('tr');
     if (newEntryToken && entry.token === newEntryToken) tr.classList.add('new-entry');
     const medal = index === 0 ? '🥇' : index === 1 ? '🥈' : index === 2 ? '🥉' : `${index + 1}`;
     tr.innerHTML = `
       <td>${medal}</td>
-      <td><span class="diff-tag ${entry.difficulty}">${cfg[entry.difficulty]?.label || entry.difficulty}</span></td>
+      <td><span class="diff-tag ${entry.difficulty}">${escapeHtml(cfg[entry.difficulty]?.label || entry.difficulty)}</span></td>
       <td><strong>${Number(entry.score).toLocaleString()}</strong></td>
       <td>${formatTime(Number(entry.seconds) || 0)}</td>
       <td>${Number(entry.errors) || 0}</td>
-      <td>${entry.date || ''}</td>
+      <td>${escapeHtml(entry.date)}</td>
     `;
     tbody.appendChild(tr);
   });
+}
+
+// 每局結算後的進榜回饋：名次 / 未進榜差距 / 個人最佳 / 月積分變化
+function showRecordMessage(r) {
+  const el = document.getElementById('recordMsg');
+  if (!el) return;
+  const label = DIFFICULTY_CONFIG[r.difficulty]?.label || r.difficulty;
+  const lines = [];
+
+  if (r.rank > 0) {
+    const medal = r.rank === 1 ? '🥇' : r.rank === 2 ? '🥈' : r.rank === 3 ? '🥉' : '🏆';
+    lines.push({ cls: 'good', text: `${medal} 本月「${label}」第 ${r.rank} 名` });
+  } else if (r.gap > 0) {
+    lines.push({ cls: 'info', text: `📋 未進入本月「${label}」前 ${PER_DIFF_LIMIT} 名（第 ${PER_DIFF_LIMIT} 名 ${r.cutoff.toLocaleString()} 分，還差 ${r.gap.toLocaleString()} 分）` });
+  } else {
+    lines.push({ cls: 'info', text: `📋 與本月「${label}」第 ${PER_DIFF_LIMIT} 名同分，但用時較長，未進榜` });
+  }
+
+  if (r.firstTime) {
+    lines.push({ cls: 'good', text: `🌱 首次完成「${label}」` });
+  } else {
+    if (r.newBestScore) lines.push({ cls: 'good', text: `🎉 個人最佳！比上次高 +${r.scoreDelta.toLocaleString()}` });
+    if (r.newBestTime)  lines.push({ cls: 'good', text: `⏱ 最快用時刷新！` });
+  }
+
+  lines.push({
+    cls: r.totalDelta > 0 ? 'good' : 'info',
+    text: r.totalDelta > 0
+      ? `📈 本月積分 +${r.totalDelta.toLocaleString()}（共 ${r.totalScore.toLocaleString()}）`
+      : `本月積分未增加（共 ${r.totalScore.toLocaleString()}）`
+  });
+
+  if (r.beatHistory) {
+    lines.push({ cls: 'good', text: `🏅 本月積分已超越歷史最高月 ${r.beatHistory}！` });
+  }
+  if (!r.saved) {
+    lines.push({ cls: 'warn', text: '⚠️ 無法寫入瀏覽器儲存空間，這筆紀錄只在本次瀏覽有效（無痕模式或儲存空間已滿）' });
+  }
+
+  el.innerHTML = '';
+  for (const line of lines) {
+    const div = document.createElement('div');
+    div.className = `record-line ${line.cls}`;
+    div.textContent = line.text;
+    el.appendChild(div);
+  }
 }
 
 function saveRecord() {
@@ -2428,29 +2685,73 @@ function saveRecord() {
   });
 
   const season = state.seasons[monthKey];
-  season.entries = sortEntries([...season.entries, entry]).slice(0, 20);
+  const prevTotal = season.totalScore;
+  const prevHistory = state.historyBestMonth;
+  const prevBest = state.bests[entry.difficulty] || null;
+
+  season.entries = capEntries([...season.entries, entry]);
   season.totalScore = season.entries.reduce((sum, item) => sum + (Number(item.score) || 0), 0);
   season.updatedAt = dateStr;
   season.updatedAtTs = now.getTime();
   state.activeMonth = monthKey;
-  state.historyBestMonth = recomputeHistoryBest(state);
 
-  saveMonthlyState(state);
+  // 各難度歷來最佳（跨月）
+  state.bests[entry.difficulty] = {
+    score: Math.max(prevBest ? prevBest.score : 0, entry.score),
+    seconds: (prevBest && prevBest.seconds > 0 && entry.seconds > 0)
+      ? Math.min(prevBest.seconds, entry.seconds)
+      : (prevBest && prevBest.seconds > 0 ? prevBest.seconds : entry.seconds),
+  };
+
+  // 本局名次（僅在該難度的榜內比較）
+  const diffList = sortEntries(season.entries.filter(e => e.difficulty === entry.difficulty));
+  const rankIdx = diffList.findIndex(e => e.token === entry.token);
+  const cutoff = diffList.length ? diffList[diffList.length - 1].score : 0;
+
+  state.historyBestMonth = recomputeHistoryBest(state);
+  const beatHistory = !!prevHistory
+    && prevHistory.month !== monthKey
+    && season.totalScore > prevHistory.totalScore
+    ? prevHistory.label : '';
+
+  const saved = saveMonthlyState(state);
+
+  lbTab = null;                       // 切回本局難度的榜，讓新紀錄可見
   renderLeaderboard(entry.token);
+  showRecordMessage({
+    difficulty: entry.difficulty,
+    rank: rankIdx + 1,                // 0 = 未進榜
+    cutoff,
+    gap: cutoff - entry.score,
+    firstTime: !prevBest,
+    newBestScore: !!prevBest && entry.score > prevBest.score,
+    scoreDelta: prevBest ? entry.score - prevBest.score : 0,
+    newBestTime: !!prevBest && prevBest.seconds > 0 && entry.seconds > 0 && entry.seconds < prevBest.seconds,
+    totalDelta: season.totalScore - prevTotal,
+    totalScore: season.totalScore,
+    beatHistory,
+    saved,
+  });
 }
 
 function clearLeaderboard() {
-  if (!confirm('確定要清除本月紀錄嗎？歷史最高月會保留。')) return;
+  if (!confirm('確定要清除本月紀錄嗎？歷史最高月與各難度個人最佳會保留。')) return;
 
   const state = loadMonthlyState();
   const currentMonth = getMonthKey();
   state.seasons[currentMonth] = createSeason(currentMonth);
-  state.historyBestMonth = recomputeHistoryBest(state);
+  state.historyBestMonth = recomputeHistoryBest(state);   // 已含舊快照，不會遺失
   saveMonthlyState(state);
   renderLeaderboard(null);
 }
 
 document.getElementById('clearLb').addEventListener('click', clearLeaderboard);
+document.getElementById('lbTabs').addEventListener('click', e => {
+  const btn = e.target.closest('.lb-tab');
+  if (!btn) return;
+  lbTab = btn.dataset.tab;
+  renderLeaderboard(null);
+});
 
 
 /* ===== BLOCK 13: 遊戲初始化 ===== */
@@ -2460,6 +2761,7 @@ function initGame() {
   STATE.selected = -1;
   STATE.score    = 0;
   STATE.combo    = 0;
+  STATE.errCells = new Set();
   STATE._recordToken = Date.now() + Math.random(); // FIX 3: 每局唯一 token
 
   if (STATE.mode === 'jigsaw') {
@@ -2486,6 +2788,7 @@ function initGame() {
   }
   STATE.board    = [...STATE.puzzle];
   STATE.given    = STATE.puzzle.map(v => v !== 0);
+  STATE.holes    = STATE.puzzle.filter(v => v === 0).length;
 
   updateErrorDisplay();
   updateScoreDisplay();
@@ -2494,6 +2797,8 @@ function initGame() {
   const msg = document.getElementById('statusMsg');
   msg.textContent = '';
   msg.classList.remove('win');
+  const recMsg = document.getElementById('recordMsg');
+  if (recMsg) recMsg.innerHTML = '';
 
   cancelAnimationFrame(fwAnimId);
   fwParticles.length = 0;
@@ -2502,6 +2807,7 @@ function initGame() {
   renderBoard();
   renderNumpad();
   startTimer();
+  lbTab = null;               // 榜單分頁回到跟隨目前難度
   renderLeaderboard(null);
 }
 
