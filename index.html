@@ -2050,15 +2050,15 @@ function updateComboDisplay() {
 /*
   計分規則（v2）
   - 每格基礎分 unit = 100 × 難度倍率
-  - 連擊：每 5 連擊 +10%，上限 +50%（連擊 5/10/15/20/25）
+  - 連擊：每 5 連擊 +10%，不設上限（連擊數最多等於空格數）
   - 錯誤：扣 unit × (0.5, 0.75, 1.0, 1.25 …，上限 2.0)，逐次加重；連擊歸零
   - 曾出錯的格子之後填對只得 50%、無連擊加成 → 「亂猜再改」不划算
-  - 通關：總分 × (時間加成 + 完美 0.1)，時間加成 2.0→1.0 依「洞數 × 難度秒數」平滑遞減
+  - 通關：總分 × (時間加成 + 完美 0.1)，時間加成依「洞數 × 難度秒數」平滑變化：越快越高（0 秒 ×3.0），超過 3 倍時間 ×1.0
   - 最終分數保底 0
 */
 const COMBO_STEP     = 5;
 const COMBO_RATE     = 0.1;
-const COMBO_MAX_RATE = 0.5;
+const COMBO_MAX_RATE = Infinity;   // 不設上限：連擊數最多等於空格數，自然有界
 const PERFECT_BONUS  = 0.1;
 
 function cellUnit() {
@@ -2075,14 +2075,19 @@ function errorPenalty() {
   return Math.round(cellUnit() * Math.min(2.0, 0.5 + 0.25 * STATE.errors));
 }
 
-// 時間加成：<= fast → 2.0；>= slow(=fast×3) → 1.0；中間線性遞減（無懸崖）
+// 時間加成（無懸崖、無飽和）：
+//   seconds >= slow(=fast×3) → 1.0
+//   fast ~ slow             → 1.0 ~ 2.0 線性遞減
+//   0 ~ fast                → 3.0 ~ 2.0 線性遞減（越快越高，不再一律 2.0）
 function calcTimeMult(seconds, difficulty, holes) {
   const sph  = DIFFICULTY_CONFIG[difficulty]?.secPerHole || 5;
   const fast = Math.max(1, holes) * sph;
   const slow = fast * 3;
-  if (seconds <= fast) return 2.0;
-  if (seconds >= slow) return 1.0;
-  return Math.round((1 + (slow - seconds) / (slow - fast)) * 100) / 100;
+  let m;
+  if (seconds >= slow)      m = 1.0;
+  else if (seconds > fast)  m = 1 + (slow - seconds) / (slow - fast);
+  else                      m = 2 + (fast - Math.max(0, seconds)) / fast;
+  return Math.round(m * 1000) / 1000;
 }
 
 function updateTimeBonusDisplay() {
